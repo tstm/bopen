@@ -47,6 +47,7 @@ pub struct RuleDraft {
     pub from: Vec<String>,
     pub host: Vec<String>,
     pub path: Vec<String>,
+    pub query: Vec<String>,
     pub url: Vec<String>,
     pub modifiers: Vec<String>,
     pub rewrite: String,
@@ -69,13 +70,18 @@ impl RuleDraft {
     pub fn title(&self) -> String {
         let base = match self.name.trim() {
             "" => {
-                let conds: Vec<String> =
-                    [("from", &self.from), ("host", &self.host), ("path", &self.path), ("url", &self.url)]
-                        .into_iter()
-                        .filter(|(_, v)| !v.is_empty())
-                        .map(|(k, v)| format!("{k} {}", v.join(", ")))
-                        .chain((!self.modifiers.is_empty()).then(|| format!("holding {}", self.modifiers.join("+"))))
-                        .collect();
+                let conds: Vec<String> = [
+                    ("from", &self.from),
+                    ("host", &self.host),
+                    ("path", &self.path),
+                    ("query", &self.query),
+                    ("url", &self.url),
+                ]
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| format!("{k} {}", v.join(", ")))
+                .chain((!self.modifiers.is_empty()).then(|| format!("holding {}", self.modifiers.join("+"))))
+                .collect();
                 format!("{} → {}", conds.join(", "), self.open)
             }
             name => name.to_string(),
@@ -96,6 +102,7 @@ impl RuleDraft {
             from: list("from"),
             host: list("host"),
             path: list("path"),
+            query: list("query"),
             url: list("url"),
             modifiers: list("modifiers"),
             rewrite: str_of("rewrite"),
@@ -104,7 +111,7 @@ impl RuleDraft {
     }
 
     /// Each key's wanted value, in the order a new rule is written. None = remove the key.
-    fn fields(&self) -> [(&'static str, Option<Wanted<'_>>); 9] {
+    fn fields(&self) -> [(&'static str, Option<Wanted<'_>>); 10] {
         fn text(s: &str) -> Option<Wanted<'_>> {
             Some(s.trim()).filter(|s| !s.is_empty()).map(Wanted::Str)
         }
@@ -117,6 +124,7 @@ impl RuleDraft {
             ("from", list(&self.from)),
             ("host", list(&self.host)),
             ("path", list(&self.path)),
+            ("query", list(&self.query)),
             ("url", list(&self.url)),
             ("modifiers", list(&self.modifiers)),
             ("rewrite", text(&self.rewrite)),
@@ -387,6 +395,24 @@ mod tests {
         Ruleset::parse(&out).unwrap();
         let untouched = |t: &str| t.lines().filter(|l| l.starts_with("from = ")).map(String::from).collect::<Vec<_>>();
         assert_eq!(untouched(&out), untouched(EXAMPLE_CONFIG));
+    }
+
+    #[test]
+    fn query_round_trips_through_the_editor() {
+        let mut d = doc("[[rule]]\nhost = \"a.com\"\nquery = [\"x=*\", \"y=1\"]  # keep\nopen = \"chrome\"\n");
+        let mut r = d.rules()[0].clone();
+        assert_eq!(r.query, ["x=*", "y=1"]);
+        r.open = "firefox".into();
+        d.replace_rule(0, &r);
+        assert!(d.text().contains("query = [\"x=*\", \"y=1\"]  # keep"), "{}", d.text());
+        r.query = vec!["z=*".into()];
+        d.replace_rule(0, &r);
+        assert_eq!(d.rules()[0], r);
+        assert!(d.text().contains("query = [\"z=*\"]  # keep"), "{}", d.text());
+        Ruleset::parse(&d.text()).unwrap();
+        r.query = vec![];
+        d.replace_rule(0, &r);
+        assert!(!d.text().contains("query"), "{}", d.text());
     }
 
     #[test]
