@@ -83,6 +83,7 @@ open = "chrome:Work"
 | `from` | The app the link was clicked in, as an app name or a bundle id. The match is not case-sensitive. |
 | `host` | `example.com` matches the domain and all subdomains. `=example.com` matches only that exact host. `*.example.com` is a glob. |
 | `path` | A glob on the URL path. Each `*` is captured as `{1}`, `{2}`, and so on. |
+| `query` | A glob on each `key=value` query parameter, percent-decoded. Matches if any parameter matches: `login_hint=*@acme.com`. |
 | `url` | A glob on the whole URL. |
 | `modifiers` | Keys that must be held: `option`, `shift`, `command`, `control`. |
 | `open` | `safari`, `chrome`, `chrome:<profile>`, `brave:<profile>`, `edge:…`, `firefox:<profile>`, or the bundle id of any app. |

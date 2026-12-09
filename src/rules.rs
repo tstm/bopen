@@ -158,11 +158,34 @@ impl Link {
         self.host.as_deref()
     }
 
+    /// Each non-empty `&`-separated part of the query, percent-decoded (`+` is a space).
+    fn query_pairs(&self) -> impl Iterator<Item = String> + '_ {
+        self.query.split('&').filter(|p| !p.is_empty()).map(percent_decode)
+    }
+
     /// Without query and fragment: what the log records, so tokens in links never land on disk.
     pub fn redacted(&self) -> &str {
         let end = self.raw.find(['?', '#']).unwrap_or(self.raw.len());
         &self.raw[..end]
     }
+}
+
+/// `%XX` -> byte, `+` -> space; malformed escapes stay as they are.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|&c| (c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let (byte, step) = match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => ((hi * 16 + lo) as u8, 3),
+            (b'+', ..) => (b' ', 1),
+            (c, ..) => (c, 1),
+        };
+        out.push(byte);
+        i += step;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// "user:pw@Example.COM:8080" -> "example.com"; "[::1]:80" -> "[::1]".
@@ -216,6 +239,8 @@ struct Conditions {
     from: Vec<String>,
     host: Vec<HostPattern>,
     path: Vec<Glob>,
+    /// Checked against each decoded `key=value` pair of the query.
+    query: Vec<Glob>,
     url: Vec<Glob>,
     /// Empty = no condition.
     modifiers: Modifiers,
@@ -336,6 +361,8 @@ struct RuleDto {
     host: OneOrMany,
     #[serde(default)]
     path: OneOrMany,
+    #[serde(default)]
+    query: OneOrMany,
     #[serde(default)]
     url: OneOrMany,
     #[serde(default)]
@@ -474,6 +501,9 @@ impl Rule {
                 false => Ok(v),
             }
         };
+        let globs = |field: &str, v: OneOrMany| -> Result<Vec<Glob>, String> {
+            Ok(nonempty(field, v.into_vec())?.iter().map(|p| Glob::compile(p)).collect())
+        };
         let modifiers = dto.modifiers.into_vec().iter().try_fold(Modifiers::default(), |acc, m| {
             Modifiers::parse_one(m)
                 .map(|x| acc.union(x))
@@ -482,13 +512,15 @@ impl Rule {
         let cond = Conditions {
             from: nonempty("from", dto.from.into_vec())?,
             host: nonempty("host", dto.host.into_vec())?.iter().map(|h| HostPattern::parse(h)).collect(),
-            path: nonempty("path", dto.path.into_vec())?.iter().map(|p| Glob::compile(p)).collect(),
-            url: nonempty("url", dto.url.into_vec())?.iter().map(|p| Glob::compile(p)).collect(),
+            path: globs("path", dto.path)?,
+            query: globs("query", dto.query)?,
+            url: globs("url", dto.url)?,
             modifiers,
         };
         if cond.from.is_empty()
             && cond.host.is_empty()
             && cond.path.is_empty()
+            && cond.query.is_empty()
             && cond.url.is_empty()
             && modifiers.is_empty()
         {
@@ -544,6 +576,11 @@ impl Conditions {
             }
         }
         if !self.url.is_empty() && !self.url.iter().any(|g| g.captures(&req.link.raw).is_some()) {
+            return None;
+        }
+        if !self.query.is_empty()
+            && !req.link.query_pairs().any(|p| self.query.iter().any(|g| g.captures(&p).is_some()))
+        {
             return None;
         }
         if self.path.is_empty() {
@@ -800,6 +837,43 @@ mod tests {
         assert_eq!(routed(&paused, "https://a.com/", None, "").2, "firefox");
         assert_eq!(rs.settings(), Settings::default());
         assert!(err("[ui]\nmenubar = true\n").contains("menubar"));
+    }
+
+    #[test]
+    fn query_matches_each_decoded_param() {
+        let rs = Ruleset::parse(
+            "[[rule]]\nhost = \"accounts.google.com\"\nquery = \"login_hint=admin_*@acme.com\"\nopen = \"chrome\"\n",
+        )
+        .unwrap();
+        let hit = |url: &str| routed(&rs, url, None, "").0 != RuleRef::Default;
+        let base = "https://accounts.google.com/o/oauth2/auth?";
+        assert!(hit(&format!("{base}client_id=x&login_hint=admin_jane%40acme.com&y=1")));
+        assert!(hit(&format!("{base}login_hint=admin_jane@acme.com")));
+        assert!(!hit(&format!("{base}login_hint=jane%40acme.com")));
+        assert!(!hit(&format!("{base}login_hint=admin_evil&x=a%40acme.com")));
+        assert!(!hit(&format!("{base}xlogin_hint=admin_jane%40acme.com")));
+        assert!(!hit(&format!("{base}x=1%26login_hint%3Dadmin_jane%40acme.com")));
+        assert!(!hit("https://accounts.google.com/o/oauth2/auth"));
+        assert!(Ruleset::parse("[[rule]]\nquery = \"a=*\"\nopen = \"chrome\"\n").is_ok());
+        assert!(err("[[rule]]\nquery = \"\"\nopen = \"chrome\"\n").contains("`query`"));
+    }
+
+    #[test]
+    fn query_filters_but_captures_come_from_path() {
+        let rs = Ruleset::parse(
+            "[[rule]]\npath = \"/j/*\"\nquery = [\"pwd=*\", \"tk=*\"]\nrewrite = \"z://x?c={1}\"\nopen = \"chrome\"\n",
+        )
+        .unwrap();
+        assert_eq!(routed(&rs, "https://z.us/j/123?pwd=abc", None, "").1, "z://x?c=123");
+        assert_eq!(routed(&rs, "https://z.us/j/123?a&tk=1", None, "").1, "z://x?c=123");
+        assert_eq!(routed(&rs, "https://z.us/j/123?other=abc", None, "").0, RuleRef::Default);
+        assert!(err("[[rule]]\nquery = \"a=*\"\nrewrite = \"x://{1}\"\nopen = \"chrome\"\n").contains("`path`"));
+    }
+
+    #[test]
+    fn percent_decode_keeps_malformed_escapes() {
+        assert_eq!(percent_decode("a%40b+c%2"), "a@b c%2");
+        assert_eq!(percent_decode("%zz%C3%A4"), "%zzä");
     }
 
     #[test]

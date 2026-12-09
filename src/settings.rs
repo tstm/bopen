@@ -47,6 +47,7 @@ struct Widgets {
     add_app: Retained<NSPopUpButton>,
     host: Retained<NSTextField>,
     path: Retained<NSTextField>,
+    query: Retained<NSTextField>,
     url: Retained<NSTextField>,
     mods: Vec<Retained<NSButton>>,
     open: Retained<NSComboBox>,
@@ -76,6 +77,7 @@ impl Widgets {
             &self.add_app,
             &self.host,
             &self.path,
+            &self.query,
             &self.url,
             &self.open,
             &self.rewrite,
@@ -442,6 +444,7 @@ impl SettingsController {
         unsafe { w.from.setObjectValue(Some(&NSArray::from_retained_slice(&tokens))) };
         set_text(&w.host, &r.host.join(", "));
         set_text(&w.path, &r.path.join(", "));
+        set_text(&w.query, &r.query.join(", "));
         set_text(&w.url, &r.url.join(", "));
         for (button, (key, _)) in w.mods.iter().zip(MODIFIERS) {
             set_on(button, r.modifiers.iter().any(|m| m.eq_ignore_ascii_case(key)));
@@ -513,6 +516,7 @@ impl SettingsController {
             from: tokens(&w.from),
             host: list(&w.host),
             path: list(&w.path),
+            query: list(&w.query),
             url: list(&w.url),
             modifiers: w.mods.iter().zip(MODIFIERS).filter(|(b, _)| is_on(b)).map(|(_, (k, _))| k.into()).collect(),
             rewrite: w.rewrite.stringValue().to_string(),
@@ -673,7 +677,7 @@ impl SettingsController {
 
         // Rules: the selected rule's form on the right.
         let (lx, fx, fw) = (266.0, 376.0, 350.0);
-        let y = Cell::new(462.0);
+        let y = Cell::new(488.0);
         let row = |label: &str| {
             let at = y.get();
             add(&rules_view, &b.label(label, rect(lx, at + 3.0, 104.0, 18.0), true));
@@ -704,6 +708,8 @@ impl SettingsController {
         add(&rules_view, &add_app);
         let host = b.field("acme.com, *.atlassian.net, =exact.host", form_change, rect(fx, row("host is"), fw, 24.0));
         let path = b.field("/j/*   (each * becomes {1}, {2}, …)", form_change, rect(fx, row("path matches"), fw, 24.0));
+        let query =
+            b.field("login_hint=*@acme.com   (each param, decoded)", form_change, rect(fx, row("query has"), fw, 24.0));
         let url = b.field("https://github.com/acme/*", form_change, rect(fx, row("URL matches"), fw, 24.0));
         let keys_y = row("keys held");
         let mods: Vec<_> = MODIFIERS
@@ -723,7 +729,7 @@ impl SettingsController {
             &rules_view,
             &b.small_label("Lists are comma-separated; any item may match.", rect(fx, y.get() + 10.0, fw, 16.0)),
         );
-        let form: [&NSView; 8] = [&name, &enabled, &from, &host, &path, &url, &open, &rewrite];
+        let form: [&NSView; 9] = [&name, &enabled, &from, &host, &path, &query, &url, &open, &rewrite];
         form.into_iter().for_each(|v| add(&rules_view, v));
         mods.iter().for_each(|m| add(&rules_view, m));
         let rule_status = b.wrapping_label(rect(lx, 96.0, 460.0, 44.0));
@@ -782,6 +788,7 @@ impl SettingsController {
             add_app,
             host,
             path,
+            query,
             url,
             mods,
             open,

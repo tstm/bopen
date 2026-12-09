@@ -15,6 +15,7 @@
 #               "=example.com" matches only exactly example.com.
 #               A pattern with * is a glob over the whole host ("*.atlassian.net").
 #   path      = glob over the URL path ("/j/*"). Each * is captured as {1}, {2}, ... for `rewrite`.
+#   query     = glob over each query parameter, decoded ("login_hint=*@acme.com").
 #   url       = glob over the whole URL ("https://github.com/acme/*").
 #   modifiers = keys that must be held while clicking: "option", "shift", "command", "control".
 #
